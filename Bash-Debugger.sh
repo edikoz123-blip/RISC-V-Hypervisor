@@ -1,21 +1,23 @@
 #!/bin/bash
 
 # ==============================================================================
-# RISC-V 64-bit Bare-Metal Type-1 Hypervisor — Live Running Visual & Bash Debugger
-# Runs QEMU live (no freeze), shows Serial Console output & dumps all Registers
+# RISC-V 64-bit Type-1 Hypervisor — Complete XIP PFlash & Bash Debugger
+# Boots from PFlash (0x20000000) with Sv39x4 4KB Stage-2 Isolation & Zero-RAM Handler
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$SCRIPT_DIR/LLVM/bin:$SCRIPT_DIR/qemu:$PATH"
 
+ARCH="-march=rv64imafdh_zicsr_zifencei_zihintpause -mabi=lp64"
 BOOT_SRC="Bootloader.s"
 HYP_SRC="hypervisor.s"
+GUEST_SRC="guest.s"
 FINAL_IMG="system.bin"
 REG_LOG="cpu_state.log"
 ERR_LOG="qemu_err.log"
 
 echo "=================================================================="
-echo "[*] RISC-V Bare-Metal Hypervisor — Live Visual & Bash Debugger"
+echo "[*] RISC-V Hypervisor (H-Extension) — XIP PFlash & Bash Debugger"
 echo "=================================================================="
 
 # 1. Verify Toolchain & QEMU
@@ -31,7 +33,7 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
     exit 1
 fi
 
-# 2. Assemble Bootloader.s (Fixed 32-bit opcodes -> 0x80000000)
+# 2. Assemble Bootloader.s -> 0x20000000 (Sector 0)
 if [ ! -s "$BOOT_SRC" ]; then
     echo "[!] ERROR: $BOOT_SRC is missing or empty!"
     read -p "Press Enter to exit..."
@@ -39,29 +41,40 @@ if [ ! -s "$BOOT_SRC" ]; then
 fi
 
 echo "[*] Assembling $BOOT_SRC..."
-clang --target=riscv64 -march=rv64imafd_zicsr_zifencei_zihintpause -mabi=lp64 -c "$BOOT_SRC" -o boot.o || { read -p "Press Enter..."; exit 1; }
+clang --target=riscv64 $ARCH -c "$BOOT_SRC" -o boot.o || { read -p "Press Enter..."; exit 1; }
 llvm-objcopy -O binary boot.o boot.bin || { read -p "Press Enter..."; exit 1; }
 echo "[+] Bootloader raw machine code size: $(wc -c < boot.bin | tr -d ' ') bytes"
 
-# 3. Build 16KB zero-initialized raw memory image & burn Bootloader at offset 0
-dd if=/dev/zero of="$FINAL_IMG" bs=4096 count=4 status=none
-dd if=boot.bin of="$FINAL_IMG" bs=1 conv=notrunc status=none
+# 3. Build 32MB PFlash Drive Image (Standard PFlash size for QEMU virt)
+dd if=/dev/zero of="$FINAL_IMG" bs=1M count=32 status=none
+dd if=boot.bin of="$FINAL_IMG" bs=512 conv=notrunc status=none
 
-# 4. Assemble hypervisor.s if not empty -> Burn at offset 0x1000 (0x80001000)
+# 4. Assemble hypervisor.s -> Burn at offset 0x1000 (Sector 8 -> 0x20001000)
 if [ -s "$HYP_SRC" ]; then
-    echo "[*] Assembling $HYP_SRC at offset 0x1000..."
-    clang --target=riscv64 -march=rv64imafd_zicsr_zifencei_zihintpause -mabi=lp64 -c "$HYP_SRC" -o hyp.o || { read -p "Press Enter..."; exit 1; }
+    echo "[*] Assembling $HYP_SRC at XIP offset 0x1000 (0x20001000)..."
+    clang --target=riscv64 $ARCH -c "$HYP_SRC" -o hyp.o || { read -p "Press Enter..."; exit 1; }
     llvm-objcopy -O binary hyp.o hyp.bin || { read -p "Press Enter..."; exit 1; }
-    echo "[+] Hypervisor + Guest raw machine code size: $(wc -c < hyp.bin | tr -d ' ') bytes"
-    dd if=hyp.bin of="$FINAL_IMG" bs=1 seek=4096 conv=notrunc status=none
+    echo "[+] Hypervisor raw machine code size: $(wc -c < hyp.bin | tr -d ' ') bytes"
+    dd if=hyp.bin of="$FINAL_IMG" bs=512 seek=8 conv=notrunc status=none
 else
-    echo "[*] Note: $HYP_SRC is currently empty (0 bytes) - testing Bootloader only."
+    echo "[!] WARNING: $HYP_SRC is empty (0 bytes)!"
 fi
 
-rm -f boot.o hyp.o boot.bin hyp.bin "$REG_LOG" "$ERR_LOG"
+# 5. Assemble guest.s if present -> Burn at offset 0x2000 (Sector 16 -> 0x20002000)
+if [ -s "$GUEST_SRC" ]; then
+    echo "[*] Assembling $GUEST_SRC at XIP offset 0x2000 (0x20002000)..."
+    clang --target=riscv64 $ARCH -c "$GUEST_SRC" -o guest.o || { read -p "Press Enter..."; exit 1; }
+    llvm-objcopy -O binary guest.o guest.bin || { read -p "Press Enter..."; exit 1; }
+    echo "[+] Guest raw machine code size: $(wc -c < guest.bin | tr -d ' ') bytes"
+    dd if=guest.bin of="$FINAL_IMG" bs=512 seek=16 conv=notrunc status=none
+else
+    echo "[*] Note: $GUEST_SRC not found or empty - skipping Guest payload."
+fi
 
-# 5. Launch QEMU with Visual Serial Console (-serial vc) & TCP Monitor
-echo "[*] Launching QEMU Window (Live Execution)..."
+rm -f boot.o hyp.o guest.o boot.bin hyp.bin guest.bin "$REG_LOG" "$ERR_LOG"
+
+# 6. Launch QEMU booting directly from XIP Flash (0x20000000)
+echo "[*] Launching QEMU Window (XIP PFlash Execution)..."
 qemu-system-riscv64 \
     -machine virt \
     -cpu rv64,h=true \
@@ -69,10 +82,11 @@ qemu-system-riscv64 \
     -display sdl \
     -serial vc \
     -monitor tcp:127.0.0.1:4444,server,nowait \
-    -kernel "$FINAL_IMG" > "$ERR_LOG" 2>&1 &
+    -drive if=pflash,format=raw,file="$FINAL_IMG",unit=0 \
+    -device loader,addr=0x20000000,cpu-num=0 > "$ERR_LOG" 2>&1 &
 QEMU_PID=$!
 
-# 6. Wait up to 3 seconds for TCP Monitor port 4444
+# 7. Wait up to 3 seconds for TCP Monitor port 4444
 CONNECTED=0
 for i in {1..30}; do
     if exec 3<>/dev/tcp/127.0.0.1/4444 2>/dev/null; then
@@ -90,7 +104,7 @@ if [ $CONNECTED -eq 0 ]; then
     exit 1
 fi
 
-# 7. Let CPU execute live (no stop), then read ALL registers + CSRs (-a) on the fly
+# 8. Let CPU execute live (no freeze), then read ALL registers + CSRs (-a)
 sleep 0.3
 printf "info registers -a\r\n" >&3
 sleep 0.4
@@ -98,13 +112,13 @@ while IFS= read -r -t 0.2 line <&3; do
     echo "$line" >> "$REG_LOG"
 done
 
-# 8. Display clean Key Registers & CSRs in Bash (including x5-x21 format)
+# 9. Display clean Key Registers & CSRs in Bash
 echo "=================================================================="
-echo "[+] KEY CPU & HYPERVISOR REGISTERS (Live Snapshot):"
+echo "[+] LIVE CPU, STAGE-2 ISOLATION & HYPERVISOR REGISTERS:"
 echo "=================================================================="
 grep -E "pc |priv |x5/|x6/|x7/|x10/|x11/|x12/|x13/|x20/|x21/|mstatus |mepc |hstatus |hgatp |stvec |scause |sepc " "$REG_LOG"
 echo "=================================================================="
-echo "[*] QEMU is running LIVE! Check the QEMU window for output."
+echo "[*] QEMU is running LIVE from XIP Flash (0x20000000)!"
 echo "[*] Press Enter here to close QEMU and exit..."
 
 read -p ""
