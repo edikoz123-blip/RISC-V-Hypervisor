@@ -1,6 +1,6 @@
 # Bare-Metal RISC-V (RV64H) Type-1 Hypervisor
 
-A flat, zero-stack, pure assembly **Type-1 Hypervisor** for **RISC-V 64-bit (`RV64IMAFDH`)**. Engineered from scratch with fixed 32-bit instructions, hardware-enforced **Sv39x4 Stage-2 memory isolation**, and a **100% Zero-RAM Trap Handler** (`stvec`).
+A flat, pure assembly **Type-1 Hypervisor** for **RISC-V 64-bit (`RV64IMAFDH`)**. Engineered from scratch with fixed 32-bit instructions, hardware-enforced **Sv39x4 Stage-2 memory isolation**, (`stvec`).
 
 ---
 
