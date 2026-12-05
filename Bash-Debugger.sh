@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # ==============================================================================
-# RISC-V 64-bit Bare-Metal Type-1 Hypervisor — Complete Visual & Bash Debugger
-# Opens QEMU SDL Display + Captures UART0 & All CPU/Hypervisor CSRs in Bash
+# RISC-V 64-bit Bare-Metal Type-1 Hypervisor — Live Running Visual & Bash Debugger
+# Runs QEMU live (no freeze), shows Serial Console output & dumps all Registers
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,15 +11,14 @@ export PATH="$SCRIPT_DIR/LLVM/bin:$SCRIPT_DIR/qemu:$PATH"
 BOOT_SRC="Bootloader.s"
 HYP_SRC="hypervisor.s"
 FINAL_IMG="system.bin"
-UART_LOG="uart.log"
 REG_LOG="cpu_state.log"
 ERR_LOG="qemu_err.log"
 
 echo "=================================================================="
-echo "[*] RISC-V Bare-Metal Hypervisor — Visual Display & Bash Debugger"
+echo "[*] RISC-V Bare-Metal Hypervisor — Live Visual & Bash Debugger"
 echo "=================================================================="
 
-# 1. Verify Toolchain & QEMU exist
+# 1. Verify Toolchain & QEMU
 if ! command -v clang >/dev/null 2>&1; then
     echo "[!] ERROR: clang not found in $SCRIPT_DIR/LLVM/bin"
     read -p "Press Enter to exit..."
@@ -32,7 +31,7 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
     exit 1
 fi
 
-# 2. Assemble Bootloader.s (Fixed 32-bit opcodes, base 0x80000000)
+# 2. Assemble Bootloader.s (Fixed 32-bit opcodes -> 0x80000000)
 if [ ! -s "$BOOT_SRC" ]; then
     echo "[!] ERROR: $BOOT_SRC is missing or empty!"
     read -p "Press Enter to exit..."
@@ -44,11 +43,11 @@ clang --target=riscv64 -march=rv64imafd_zicsr_zifencei_zihintpause -mabi=lp64 -c
 llvm-objcopy -O binary boot.o boot.bin || { read -p "Press Enter..."; exit 1; }
 echo "[+] Bootloader raw machine code size: $(wc -c < boot.bin | tr -d ' ') bytes"
 
-# 3. Build 16KB zero-initialized raw memory image & burn Bootloader at 0x80000000
+# 3. Build 16KB zero-initialized raw memory image & burn Bootloader at offset 0
 dd if=/dev/zero of="$FINAL_IMG" bs=4096 count=4 status=none
 dd if=boot.bin of="$FINAL_IMG" bs=1 conv=notrunc status=none
 
-# 4. Assemble hypervisor.s if present -> Burn at offset 0x1000 (0x80001000)
+# 4. Assemble hypervisor.s if not empty -> Burn at offset 0x1000 (0x80001000)
 if [ -s "$HYP_SRC" ]; then
     echo "[*] Assembling $HYP_SRC at offset 0x1000..."
     clang --target=riscv64 -march=rv64imafd_zicsr_zifencei_zihintpause -mabi=lp64 -c "$HYP_SRC" -o hyp.o || { read -p "Press Enter..."; exit 1; }
@@ -59,21 +58,21 @@ else
     echo "[*] Note: $HYP_SRC is currently empty (0 bytes) - testing Bootloader only."
 fi
 
-rm -f boot.o hyp.o boot.bin hyp.bin "$UART_LOG" "$REG_LOG" "$ERR_LOG"
+rm -f boot.o hyp.o boot.bin hyp.bin "$REG_LOG" "$ERR_LOG"
 
-# 5. Launch QEMU WITH Visual Display (-display sdl), UART log, and TCP Monitor
-echo "[*] Launching QEMU Window (SDL Display) & booting at 0x80000000..."
+# 5. Launch QEMU with Visual Serial Console (-serial vc) & TCP Monitor
+echo "[*] Launching QEMU Window (Live Execution)..."
 qemu-system-riscv64 \
     -machine virt \
     -cpu rv64,h=true \
     -bios none \
     -display sdl \
-    -serial file:"$UART_LOG" \
+    -serial vc \
     -monitor tcp:127.0.0.1:4444,server,nowait \
-    -device loader,file="$FINAL_IMG",addr=0x80000000,cpu-num=0 > "$ERR_LOG" 2>&1 &
+    -kernel "$FINAL_IMG" > "$ERR_LOG" 2>&1 &
 QEMU_PID=$!
 
-# 6. Wait up to 3 seconds until TCP Monitor port 4444 is ready
+# 6. Wait up to 3 seconds for TCP Monitor port 4444
 CONNECTED=0
 for i in {1..30}; do
     if exec 3<>/dev/tcp/127.0.0.1/4444 2>/dev/null; then
@@ -91,32 +90,23 @@ if [ $CONNECTED -eq 0 ]; then
     exit 1
 fi
 
-# 7. Freeze CPU, read ALL registers + CSRs (-a) cleanly into Bash
-printf "stop\r\ninfo registers -a\r\n" >&3
+# 7. Let CPU execute live (no stop), then read ALL registers + CSRs (-a) on the fly
+sleep 0.3
+printf "info registers -a\r\n" >&3
 sleep 0.4
 while IFS= read -r -t 0.2 line <&3; do
     echo "$line" >> "$REG_LOG"
 done
 
-# 8. Display clean Serial UART output + Key Registers & CSRs right in Bash
+# 8. Display clean Key Registers & CSRs in Bash (including x5-x21 format)
 echo "=================================================================="
-echo "[+] SERIAL UART0 OUTPUT (Direct from Hardware 0x10000000):"
+echo "[+] KEY CPU & HYPERVISOR REGISTERS (Live Snapshot):"
 echo "=================================================================="
-if [ -s "$UART_LOG" ]; then
-    cat "$UART_LOG"
-else
-    echo "(No UART output yet - check if UART print instructions are in Bootloader.s)"
-fi
+grep -E "pc |priv |x5/|x6/|x7/|x10/|x11/|x12/|x13/|x20/|x21/|mstatus |mepc |hstatus |hgatp |stvec |scause |sepc " "$REG_LOG"
+echo "=================================================================="
+echo "[*] QEMU is running LIVE! Check the QEMU window for output."
+echo "[*] Press Enter here to close QEMU and exit..."
 
-echo "=================================================================="
-echo "[+] KEY CPU & HYPERVISOR REGISTERS (Frozen Snapshot):"
-echo "=================================================================="
-grep -E "pc |priv |x5 |x6 |x7 |x10 |x11 |x12 |x13 |x20 |x21 |mstatus |hstatus |hgatp |stvec |scause |sepc " "$REG_LOG"
-echo "=================================================================="
-echo "[*] Privilege Legend: priv=3 (M-mode) | priv=1 (HS/S-mode) | priv=0 (U/VS-mode)"
-echo "[*] QEMU Display window is open! Press Enter here to close QEMU and exit..."
-
-# 9. Keep QEMU Display open until you press Enter, then shut down cleanly
 read -p ""
 printf "quit\r\n" >&3 2>/dev/null
 exec 3>&-
