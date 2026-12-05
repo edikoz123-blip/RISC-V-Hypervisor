@@ -1,133 +1,104 @@
-# ==============================================================================
-# Table 3: Supervisor-Level CSR Addresses (Complete Listing)
-# ==============================================================================
+.include "Hypervisor-define.s"
 
-# Supervisor Trap Setup
-.equ CSR_SSTATUS,       0x100   # Supervisor status register (SRW)
-.equ CSR_SIE,           0x104   # Supervisor interrupt-enable register (SRW)
-.equ CSR_STVEC,         0x105   # Supervisor trap handler base address (SRW)
-.equ CSR_SCOUNTEREN,    0x106   # Supervisor counter enable (SRW)
+.section .text
+.globl hypervisor_entry
 
-# Supervisor Configuration
-.equ CSR_SENVCFG,       0x10A   # Supervisor environment configuration register (SRW)
+#Bootloader runs it 0x20000000
+#Hypervisor runs it 0x20001000 
 
-# Supervisor Counter Setup
-.equ CSR_SCOUNTINHIBIT, 0x120   # Supervisor counter-inhibit register (SRW)
 
-# Supervisor Trap Handling
-.equ CSR_SSCRATCH,      0x140   # Supervisor scratch register (SRW)
-.equ CSR_SEPC,          0x141   # Supervisor exception program counter (SRW)
-.equ CSR_SCAUSE,        0x142   # Supervisor trap cause (SRW)
-.equ CSR_STVAL,         0x143   # Supervisor trap value (SRW)
-.equ CSR_SIP,           0x144   # Supervisor interrupt pending (SRW)
-.equ CSR_SCOUNTOVF,     0xDA0   # Supervisor count overflow (SRO)
+hypervisor_entry:
+    # 1. Disable Supervisor interrupts & block Guest hardware timing counters
+    csrrw        x0, CSR_SIE, x0
+    csrrw        x0, CSR_HCOUNTEREN, x0
 
-# Supervisor Indirect
-.equ CSR_SISELECT,      0x150   # Supervisor indirect register select (SRW)
-.equ CSR_SIREG,         0x151   # Supervisor indirect register alias (SRW)
-.equ CSR_SIREG2,        0x152   # Supervisor indirect register alias 2 (SRW)
-.equ CSR_SIREG3,        0x153   # Supervisor indirect register alias 3 (SRW)
-.equ CSR_SIREG4,        0x155   # Supervisor indirect register alias 4 (SRW)
-.equ CSR_SIREG5,        0x156   # Supervisor indirect register alias 5 (SRW)
-.equ CSR_SIREG6,        0x157   # Supervisor indirect register alias 6 (SRW)
+    # 2. Harden HSTATUS & Set Guest Entry Bits (SPV[7]=1, SPVP[8]=1, VTW[20]=1, VTSR[21]=1, VTVM[22]=1)
+    li           x5, 0x00700180
+    csrrs        x0, CSR_HSTATUS, x5
 
-# Supervisor Protection and Translation
-.equ CSR_SATP,          0x180   # Supervisor address translation and protection (SRW)
+    # 3. Set SPP = 1 in SSTATUS (0x100) so sret enters Guest in VS-mode (Kernel)
+    li           x5, 0x100
+    csrrs        x0, CSR_SSTATUS, x5
 
-# Supervisor Timer Compare
-.equ CSR_STIMECMP,      0x14D   # Supervisor timer compare (SRW)
-.equ CSR_STIMECMPH,     0x15D   # Upper 32 bits of stimecmp, RV32 only (SRW)
+    # 4. Position-Independent STVEC via hardware PC (lla) — Zero Linker Dependency!
+    lla          x5, Handler
+    csrrw        x0, CSR_STVEC, x5
 
-# Debug/Trace Registers
-.equ CSR_SCONTEXT,      0x5A8   # Supervisor-mode context register (SRW)
+    # 5. Configure HEDELEG (Delegate U-mode ecall = 0x100, keep VS-mode ecall & faults for us)
+    li           x5, 0x100
+    csrrw        x0, CSR_HEDELEG, x5
+    csrrw        x0, CSR_HIDELEG, x0
 
-# Supervisor Resource Management Configuration
-.equ CSR_SRMCFG,        0x181   # Supervisor Resource Management Configuration (SRW)
+    # ==========================================================================
+    # 6. Build 3-Level Sv39x4 Stage-2 Page Tables in RAM 
+    # Isolates Guest strictly to 4KB Page: 0x20002000 - 0x20002FFF
+    # ==========================================================================
+    li           x5, 0x80004000
+    li           x6, 0x8000A000
+clear_pt_loop:
+    sd           x0, 0(x5)
+    addi         x5, x5, 8
+    blt          x5, x6, clear_pt_loop
 
-# Supervisor State Enable Registers
-.equ CSR_SSTATEEN0,     0x10C   # Supervisor State Enable 0 Register (SRW)
-.equ CSR_SSTATEEN1,     0x10D   # Supervisor State Enable 1 Register (SRW)
-.equ CSR_SSTATEEN2,     0x10E   # Supervisor State Enable 2 Register (SRW)
-.equ CSR_SSTATEEN3,     0x10F   # Supervisor State Enable 3 Register (SRW)
+    # Level 2 Root Table (0x80004000) -> Entry [0] points to Level 1 (0x80008000)
+    li           x5, 0x80004000
+    li           x6, 0x0000000020002001
+    sd           x6, 0(x5)
 
-# Supervisor Control Transfer Records Configuration
-.equ CSR_SCTRCTL,       0x14E   # Supervisor Control Transfer Records Control Register (SRW)
-.equ CSR_SCTRSTATUS,    0x14F   # Supervisor Control Transfer Records Status Register (SRW)
-.equ CSR_SCTRDEPTH,     0x15F   # Supervisor Control Transfer Records Depth Register (SRW)
+    # Level 1 Table (0x80008000) -> Entry [256] (offset 0x800) points to Level 0 (0x80009000)
+    li           x5, 0x80008800
+    li           x6, 0x0000000020002401
+    sd           x6, 0(x5)
 
-# ==============================================================================
-# Hypervisor CSR Addresses (H-Extension - Complete Listing)
-# ==============================================================================
+    # Level 0 Leaf Table (0x80009000) -> Entry [2] (offset 0x10) maps ONLY 4KB Page 0x20002000!
+    li           x5, 0x80009010
+    li           x6, 0x00000000080008DF
+    sd           x6, 0(x5)
 
-# Hypervisor Trap Setup
-.equ CSR_HSTATUS,       0x600   # Hypervisor status register (HRW)
-.equ CSR_HEDELEG,       0x602   # Hypervisor exception delegation register (HRW)
-.equ CSR_HIDELEG,       0x603   # Hypervisor interrupt delegation register (HRW)
-.equ CSR_HIE,           0x604   # Hypervisor interrupt-enable register (HRW)
-.equ CSR_HCOUNTEREN,    0x606   # Hypervisor counter enable (HRW)
-.equ CSR_HGEIE,         0x607   # Hypervisor guest external interrupt-enable register (HRW)
-.equ CSR_HEDELEGH,      0x612   # Upper 32 bits of hedeleg, RV32 only (HRW)
+    # Load Stage-2 Root into CSR_HGATP (MODE=8 [Sv39x4], PPN=0x80004) & Flush Guest TLB!
+    li           x5, 0x8000000000080004
+    csrrw        x0, CSR_HGATP, x5
+    hfence.gvma  x0, x0
 
-# Hypervisor Trap Handling
-.equ CSR_HTVAL,         0x643   # Hypervisor trap value (HRW)
-.equ CSR_HIP,           0x644   # Hypervisor interrupt pending (HRW)
-.equ CSR_HVIP,          0x645   # Hypervisor virtual interrupt pending (HRW)
-.equ CSR_HTINST,        0x64A   # Hypervisor trap instruction (transformed) (HRW)
-.equ CSR_HGEIP,         0xE12   # Hypervisor guest external interrupt pending (HRO)
-
-# Hypervisor Configuration
-.equ CSR_HENVCFG,       0x60A   # Hypervisor environment configuration register (HRW)
-.equ CSR_HENVCFGH,      0x61A   # Upper 32 bits of henvcfg, RV32 only (HRW)
-
-# Hypervisor Protection and Translation
-.equ CSR_HGATP,         0x680   # Hypervisor guest address translation and protection (HRW)
-
-# Debug/Trace Registers
-.equ CSR_HCONTEXT,      0x6A8   # Hypervisor-mode context register (HRW)
-
-# Hypervisor Counter/Timer Virtualization Registers
-.equ CSR_HTIMEDELTA,    0x605   # Delta for VS/VU-mode timer (HRW)
-.equ CSR_HTIMEDELTAH,   0x615   # Upper 32 bits of htimedelta, RV32 only (HRW)
-
-# Hypervisor State Enable Registers
-.equ CSR_HSTATEEN0,     0x60C   # Hypervisor State Enable 0 Register (HRW)
-.equ CSR_HSTATEEN1,     0x60D   # Hypervisor State Enable 1 Register (HRW)
-.equ CSR_HSTATEEN2,     0x60E   # Hypervisor State Enable 2 Register (HRW)
-.equ CSR_HSTATEEN3,     0x60F   # Hypervisor State Enable 3 Register (HRW)
-.equ CSR_HSTATEEN0H,    0x61C   # Upper 32 bits of Hypervisor State Enable 0 Register, RV32 only (HRW)
-.equ CSR_HSTATEEN1H,    0x61D   # Upper 32 bits of Hypervisor State Enable 1 Register, RV32 only (HRW)
-.equ CSR_HSTATEEN2H,    0x61E   # Upper 32 bits of Hypervisor State Enable 2 Register, RV32 only (HRW)
-.equ CSR_HSTATEEN3H,    0x61F   # Upper 32 bits of Hypervisor State Enable 3 Register, RV32 only (HRW)
+    # 7. Set Guest Entry Point (0x20002000), scrub scratch registers, and enter VM via sret!
+    li           x5, 0x20002000
+    csrrw        x0, CSR_SEPC, x5
+    addi         x5, x0, 0
+    addi         x6, x0, 0
+    sret
 
 # ==============================================================================
-# Virtual Supervisor CSR Addresses (Guest View - H-Extension)
+# Flat Hypervisor Trap Handler 
 # ==============================================================================
+.balign 4
+Handler:
+    csrrw        x12, CSR_SSCRATCH, x12   # Save Guest's original x12 in CSR_SSCRATCH
+    csrrs        x12, CSR_SCAUSE, x0      # Read trap cause into x12
 
-# Virtual Supervisor Registers
-.equ CSR_VSSTATUS,      0x200   # Virtual supervisor status register (HRW)
-.equ CSR_VSIE,          0x204   # Virtual supervisor interrupt-enable register (HRW)
-.equ CSR_VSTVEC,        0x205   # Virtual supervisor trap handler base address (HRW)
-.equ CSR_VSSCRATCH,     0x240   # Virtual supervisor scratch register (HRW)
-.equ CSR_VSEPC,         0x241   # Virtual supervisor exception program counter (HRW)
-.equ CSR_VSCAUSE,       0x242   # Virtual supervisor trap cause (HRW)
-.equ CSR_VSTVAL,        0x243   # Virtual supervisor trap value (HRW)
-.equ CSR_VSIP,          0x244   # Virtual supervisor interrupt pending (HRW)
-.equ CSR_VSATP,         0x280   # Virtual supervisor address translation and protection (HRW)
+    blt          x12, x0, handle_interrupt
 
-# Virtual Supervisor Indirect
-.equ CSR_VSISELECT,     0x250   # Virtual supervisor indirect register select (HRW)
-.equ CSR_VSIREG,        0x251   # Virtual supervisor indirect register alias (HRW)
-.equ CSR_VSIREG2,       0x252   # Virtual supervisor indirect register alias 2 (HRW)
-.equ CSR_VSIREG3,       0x253   # Virtual supervisor indirect register alias 3 (HRW)
-.equ CSR_VSIREG4,       0x255   # Virtual supervisor indirect register alias 4 (HRW)
-.equ CSR_VSIREG5,       0x256   # Virtual supervisor indirect register alias 5 (HRW)
-.equ CSR_VSIREG6,       0x257   # Virtual supervisor indirect register alias 6 (HRW)
+    # Synchronous Exceptions:
+    addi         x12, x12, -2             # Check scause == 2 (Illegal / Blocked Counter)
+    beq          x12, x0, advance_pc
+    addi         x12, x12, -8             # Check scause == 10 (VS-mode Hypercall ecall)
+    beq          x12, x0, advance_pc
+    addi         x12, x12, -12            # Check scause == 22 (Virtual Instruction)
+    beq          x12, x0, advance_pc
 
-# Virtual Supervisor Timer Compare
-.equ CSR_VSTIMECMP,     0x24D   # Virtual supervisor timer compare (HRW)
-.equ CSR_VSTIMECMPH,    0x25D   # Upper 32 bits of vstimecmp, RV32 only (HRW)
+    # Any unauthorized memory/page fault -> Freeze Guest immediately!
+trap_freeze:
+    wfi
+    beq          x0, x0, trap_freeze
 
-# Virtual Supervisor Control Transfer Records Configuration
-.equ CSR_VSCTRCTL,      0x24E   # Virtual Supervisor Control Transfer Records Control Register (HRW)
+advance_pc:
+    csrrs        x12, CSR_SEPC, x0        # Read Guest PC cleanly
+    addi         x12, x12, 4              # Advance Guest PC past 4-byte trapping instruction
+    csrrw        x0, CSR_SEPC, x12        # Write updated return PC back
+    csrrw        x12, CSR_SSCRATCH, x12   # Restore Guest's original x12!
+    sret
 
-
+handle_interrupt:
+    csrrs        x12, CSR_SIP, x0
+    csrrc        x0, CSR_SIP, x12
+    csrrw        x12, CSR_SSCRATCH, x12
+    sret
