@@ -38,21 +38,30 @@ _start:
     csrrw        x0, CSR_MEDELEG, x5
     csrrw        x0, CSR_MIDELEG, x5
 
-    # 5. Unlock & Lock Physical Address Space via PMP (-1 = all bits 1)
-    addi         x5, x0, -1
-    csrrw        x0, CSR_PMPADDR0, x5
-    addi         x5, x0, (PMP_A_NAPOT | PMP_R | PMP_W | PMP_X | PMP_L)
-    csrrw        x0, CSR_PMPCFG0, x5
-
-    # 6. Harden MSTATUS & Set MPP = 01 (HS-mode) cleanly in one pass
+    # 5. Harden MSTATUS & Set MPP = 01 (HS-mode) cleanly in one pass
     li           x5, MSTATUS_CLEAR_MASK
     csrrc        x0, CSR_MSTATUS, x5
     li           x5, MSTATUS_SET_MASK
     csrrs        x0, CSR_MSTATUS, x5
 
-    # 7. Execute-In-Place (XIP): Jump directly to Hypervisor at 0x20001000 (Zero RAM!)
+    # 6. Prepare Hypervisor Entry Point (0x20001000) in MEPC before sealing M-mode!
     lui          x5, 0x20001
     csrrw        x0, CSR_MEPC, x5
+
+    # 7. Seal M-Mode Bootloader Vault (0x20000000 - 0x20000FFF, 4KB) via PMP Entry 0 (R=0, W=0, X=0, L=1)
+    # NAPOT 4KB encoding: (0x20000000 >> 2) | 0x1FF = 0x080001FF
+    li           x5, 0x080001FF
+    csrrw        x0, 0x3B0, x5        # CSR_PMPADDR0
+
+    # Entry 1 covers remaining physical space; Entry 0 takes strict priority and blocks 0x20000000!
+    addi         x5, x0, -1
+    csrrw        x0, 0x3B1, x5        # CSR_PMPADDR1
+
+    # Byte 0 (Entry 0) = 0x98 (NAPOT + Lock, NO R/W/X) | Byte 1 (Entry 1) = 0x9F (NAPOT + Lock + R/W/X)
+    li           x5, 0x9F98
+    csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
+
+    # 8. Drop immediately to HS-mode at 0x20001000 (M-mode vault is now permanently locked!)
     mret
 
 halt_hart:
