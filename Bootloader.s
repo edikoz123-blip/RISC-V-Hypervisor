@@ -62,11 +62,6 @@ _start:
     li           x5, 0x9F9C
     csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
 
-    # Ensure all Stage-2 page table writes hit physical RAM & flush L1 I-Cache
-    fence        rw, rw
-    fence.i
-    hfence.gvma  x0, x0
-
     # 8. Drop immediately to HS-mode at 0x20001000 (M-mode vault is now permanently locked!)
     mret
 
