@@ -7,7 +7,7 @@
 .equ PMP_L,              0x80
 
 .equ MSTATUS_CLEAR_MASK, 0x000EFFEA   # Clears SIE, MIE, SPIE, UBE, MPIE, VS, MPP, FS, MPRV, SUM, MXR
-.equ MSTATUS_SET_MASK,   0x00700800   # Sets MPP=01 (HS-mode: 0x800) + TVM(20) + TW(21) + TSR(22)
+.equ MSTATUS_SET_MASK,   0x00600800   # Sets MPP=01 (HS-mode: 0x800) + TW(21) + TSR(22) (TVM=0 so HV can set HGATP!)
 
 .section .text
 .globl _start
@@ -69,11 +69,11 @@ wait_disk_dma:
     csrrw        x0, CSR_MEPC, x5
 
     # 8. Hardened PMP Memory Vault (Lowest-numbered matching entry wins)
-    # Entry 0: M-Mode Bootloader Vault (0x20000000 - 0x20000FFF, 4KB) -> Locked No-Access (0x98)
+    # Entry 0: M-Mode Bootloader Vault (0x20000000 - 0x20000FFF, 4KB) -> Unlocked No-Access (0x18) until mret!
     li           x5, 0x080001FF
     csrrw        x0, 0x3B0, x5        # CSR_PMPADDR0
 
-    # Entry 1: Hypervisor Code Region (0x20030000 - 0x2003FFFF, 64KB) -> Locked Execute-Only (0x9C)
+    # Entry 1: Hypervisor Code Region (0x20030000 - 0x2003FFFF, 64KB) -> Locked Read+Execute ONLY (0x9D)
     li           x5, 0x0800DFFF
     csrrw        x0, 0x3B1, x5        # CSR_PMPADDR1
 
@@ -81,22 +81,19 @@ wait_disk_dma:
     addi         x5, x0, -1
     csrrw        x0, 0x3B2, x5        # CSR_PMPADDR2
 
-    # Apply PMP configs: Entry 0 = 0x98, Entry 1 = 0x9C (X-only), Entry 2 = 0x9F
-    li           x5, 0x9F9C98
-    csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
-
-    # 9. Scrub all working registers before privilege drop
-    addi         x5, x0, 0
+    # 9. Scrub working registers & flush TLBs BEFORE locking PMP
     addi         x6, x0, 0
     addi         x7, x0, 0
     addi         x28, x0, 0
     addi         x29, x0, 0
-
     sfence.vma   x0, x0
     hfence.gvma  x0, x0
 
-    # 10. Drop to HS-mode at 0x20030000 (M-mode & Hypervisor code are now permanently locked!)
-    mret
+    # 10. Apply PMP configs: Entry 0 = 0x18 (No-Access for HS/VS, M-mode can finish mret!), Entry 1 = 0x9D (RX), Entry 2 = 0x9F (RWX)
+    li           x5, 0x9F9D18
+    csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
+    addi         x5, x0, 0          # Scrub x5 cleanly
+    mret                            # Drop immediately to HS-mode at 0x20030000!
    
 halt_hart:
     wfi
