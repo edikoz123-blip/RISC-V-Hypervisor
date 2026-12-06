@@ -4,7 +4,7 @@
 .globl hypervisor_entry
 
 # Bootloader runs at 0x20000000 (Locked Execute-Only via PMP)
-# Hypervisor runs at 0x20001000
+# Hypervisor runs at 0x20030000 
 # Stage-2 Page Tables sit at 0x80004000 - 0x80009FFF
 # Isolated Guest RAM runs at 0x80200000 - 0x803FFFFF (512 x 4KB Pages)
 
@@ -14,7 +14,7 @@ hypervisor_entry:
     csrrw        x0, CSR_HCOUNTEREN, x0
 
     # 2. Harden HSTATUS & Set Guest Entry Bits (SPV[7]=1, SPVP[8]=1, VTW[20]=1, VTSR[21]=1)
-    li           x5, 0x00300180
+    li           x5, 0x00700180
     csrrs        x0, CSR_HSTATUS, x5
 
     # 3. Set SPP = 1 in SSTATUS (0x100) so sret enters Guest in VS-mode (Kernel)
