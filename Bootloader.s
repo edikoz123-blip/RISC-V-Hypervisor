@@ -61,21 +61,41 @@ wait_disk_dma:
     andi         x29, x29, 1        # Check BUSY bit
     bne          x29, x0, wait_disk_dma # Poll until hardware finishes DMA copy to RAM
 
+    fence        rw, rw             # Ensure all DMA memory writes complete
     fence.i                         # Flush instruction cache so CPU sees new code at 0x20030000!
 
     # 7. Prepare Hypervisor Entry Point (0x20030000) in MEPC
     lui          x5, 0x20030
     csrrw        x0, CSR_MEPC, x5
 
-    # 8. Seal M-Mode Vault (0x20000000 - 0x20000FFF) completely (R=0, W=0, X=0, L=1 -> 0x98)
+    # 8. Hardened PMP Memory Vault (Lowest-numbered matching entry wins)
+    # Entry 0: M-Mode Bootloader Vault (0x20000000 - 0x20000FFF, 4KB) -> Locked No-Access (0x98)
     li           x5, 0x080001FF
     csrrw        x0, 0x3B0, x5        # CSR_PMPADDR0
-    addi         x5, x0, -1
+
+    # Entry 1: Hypervisor Code Region (0x20030000 - 0x2003FFFF, 64KB) -> Locked Execute-Only (0x9C)
+    li           x5, 0x0800DFFF
     csrrw        x0, 0x3B1, x5        # CSR_PMPADDR1
-    li           x5, 0x9F98           # Entry 0: Locked No-Access (0x98), Entry 1: Locked RWX (0x9F)
+
+    # Entry 2: Remaining RAM & MMIO -> Locked RWX (0x9F)
+    addi         x5, x0, -1
+    csrrw        x0, 0x3B2, x5        # CSR_PMPADDR2
+
+    # Apply PMP configs: Entry 0 = 0x98, Entry 1 = 0x9C (X-only), Entry 2 = 0x9F
+    li           x5, 0x9F9C98
     csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
 
-    # 9. Drop to HS-mode at 0x20030000 (M-mode vault is now permanently locked!)
+    # 9. Scrub all working registers before privilege drop
+    addi         x5, x0, 0
+    addi         x6, x0, 0
+    addi         x7, x0, 0
+    addi         x28, x0, 0
+    addi         x29, x0, 0
+
+    sfence.vma   x0, x0
+    hfence.gvma  x0, x0
+
+    # 10. Drop to HS-mode at 0x20030000 (M-mode & Hypervisor code are now permanently locked!)
     mret
    
 halt_hart:
