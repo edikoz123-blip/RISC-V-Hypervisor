@@ -3,6 +3,10 @@
 .section .text
 .globl hypervisor_entry
 
+#Bootloader runs it 0x20000000
+#Hypervisor runs it 0x20001000 
+
+
 hypervisor_entry:
     # 1. Disable Supervisor interrupts & block Guest hardware timing counters
     csrrw        x0, CSR_SIE, x0
@@ -25,17 +29,46 @@ hypervisor_entry:
     csrrw        x0, CSR_HEDELEG, x5
     csrrw        x0, CSR_HIDELEG, x0
 
-    # 6. Keep Stage-2 Page Tables BARE for now (hgatp = 0, hardware already zeroed VS-* CSRs)
-    csrrw        x0, CSR_HGATP, x0
+    # ==========================================================================
+    # 6. Build 3-Level Sv39x4 Stage-2 Page Tables in RAM 
+    # Isolates Guest strictly to 4KB Page: 0x20002000 - 0x20002FFF
+    # ==========================================================================
+    li           x5, 0x80004000
+    li           x6, 0x8000A000
+clear_pt_loop:
+    sd           x0, 0(x5)
+    addi         x5, x5, 8
+    blt          x5, x6, clear_pt_loop
 
-    # 7. Set Guest Entry Point (0x20002000), scrub x5, and enter VM via sret!
+    # Level 2 Root Table (0x80004000) -> Entry [0] points to Level 1 (0x80008000)
+    li           x5, 0x80004000
+    li           x6, 0x0000000020002001
+    sd           x6, 0(x5)
+
+    # Level 1 Table (0x80008000) -> Entry [256] (offset 0x800) points to Level 0 (0x80009000)
+    li           x5, 0x80008800
+    li           x6, 0x0000000020002401
+    sd           x6, 0(x5)
+
+    # Level 0 Leaf Table (0x80009000) -> Entry [2] (offset 0x10) maps ONLY 4KB Page 0x20002000!
+    li           x5, 0x80009010
+    li           x6, 0x00000000080008DF
+    sd           x6, 0(x5)
+
+    # Load Stage-2 Root into CSR_HGATP (MODE=8 [Sv39x4], PPN=0x80004) & Flush Guest TLB!
+    li           x5, 0x8000000000080004
+    csrrw        x0, CSR_HGATP, x5
+    hfence.gvma  x0, x0
+
+    # 7. Set Guest Entry Point (0x20002000), scrub scratch registers, and enter VM via sret!
     li           x5, 0x20002000
     csrrw        x0, CSR_SEPC, x5
     addi         x5, x0, 0
+    addi         x6, x0, 0
     sret
 
 # ==============================================================================
-# Flat Hypervisor Trap Handler (4-byte aligned, Zero-RAM Scratch Preservation)
+# Flat Hypervisor Trap Handler 
 # ==============================================================================
 .balign 4
 Handler:
@@ -69,4 +102,3 @@ handle_interrupt:
     csrrc        x0, CSR_SIP, x12
     csrrw        x12, CSR_SSCRATCH, x12
     sret
-#the Handler dont really good I dont planing to make 100% good handler to every mistake 
