@@ -57,32 +57,46 @@ clear_pt_loop:
     li           x6, 0x0000000020002401
     sd           x6, 0(x5)
 
-    # Level 0 Leaf Table (0x80009000): Loop through ALL 512 Entries [0..511] (0x80200000 - 0x803FFFFF)
+    #       W^X = no write and execution together
+    # --- LEVEL 0 (Leaf Table at 0x80009000 -> Strict W^X Split across 512 x 4KB Pages) ---
+    # Zone 1: Entries [0..255] (0x80200000 - 0x802FFFFF = 1MB) -> Read + Execute ONLY (0xDB, W=0!)
     li           x5, 0x80009000           # Start pointer: Entry [0]
-    li           x6, 0x00000000200800DF   # Initial Leaf PTE for 0x80200000 (PPN=0x80200 << 10 | 0xDF)
-    li           x7, 0x0000000000000400   # Step per 4KB page (+0x400)
-    li           x10, 0x8000A000          # End pointer: 512 entries * 8 bytes = 0x1000
+    li           x6, 0x00000000200800DB   # PPN=0x80200 << 10 | 0xDB (V|R|X|U|A|D)
+    li           x7, 0x0000000000000400   # +4KB step per iteration
+    li           x10, 0x80009800          # Midpoint: 256 entries * 8 bytes = 0x800 (1MB)
 
-map_0x80200000_loop:
-    sd           x6, 0(x5)                # Write 4KB Leaf PTE
-    add          x6, x6, x7               # Advance physical address by 4KB
-    addi         x5, x5, 8                # Advance to next Level 0 slot (+8 bytes)
-    blt          x5, x10, map_0x80200000_loop
+map_wx_code_loop:
+    sd           x6, 0(x5)
+    add          x6, x6, x7
+    addi         x5, x5, 8
+    blt          x5, x10, map_wx_code_loop
 
-    # 7. Set Guest Entry Point (0x80200000), scrub scratch registers, and enter VM via sret!
+    # Zone 2: Entries [256..511] (0x80300000 - 0x803FFFFF = 1MB) -> Read + Write ONLY (0xD7, X=0!)
+    # Flip flags on x6 from 0xDB (R+X) to 0xD7 (R+W): clear bit 3 (X=8), set bit 2 (W=4)
+    xori         x6, x6, 0x0C             # 0xDB ^ 0x0C = 0xD7 (V|R|W|U|A|D, Non-Executable!)
+    li           x10, 0x8000A000          # End of Level 0 table (Entry)
+
+map_wx_data_loop:
+    sd           x6, 0(x5)
+    add          x6, x6, x7
+    addi         x5, x5, 8
+    blt          x5, x10, map_wx_data_loop
+
+    # 7. Set Guest Entry Point (0x80200000), Scrub ALL Scratch Registers, and Enter VM!
     li           x5, 0x80200000
     csrrw        x0, CSR_SEPC, x5
+    csrrw        x0, CSR_SSCRATCH, x0     # Ensure SSCRATCH starts at clean 0
     addi         x5, x0, 0
     addi         x6, x0, 0
     addi         x7, x0, 0
     addi         x10, x0, 0
+    addi         x12, x0, 0
 
-    # Commit all Stage-2 page table writes to RAM, flush L1 I-Cache & Guest TLB
     fence        rw, rw
     fence.i
     hfence.gvma  x0, x0
-
     sret
+
 
 # ==============================================================================
 # Flat Zero-RAM Hypervisor Trap Handler ("IST")
