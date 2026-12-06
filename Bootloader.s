@@ -44,27 +44,40 @@ _start:
     li           x5, MSTATUS_SET_MASK
     csrrs        x0, CSR_MSTATUS, x5
 
-    # 6. Prepare Hypervisor Entry Point (0x20001000) in MEPC before sealing M-mode!
-    lui          x5, 0x20001
+    # 6. Load HS-mode sectors directly to 0x20030000 via motherboard storage controller MMIO
+    lui          x5, 0x10001        # Motherboard disk/SD controller MMIO base address
+    lui          x6, 0x20030        # Destination RAM address for HS-mode (0x20030000)
+    li           x7, 1              # Starting sector number on disk
+    li           x28, 16            # Number of sectors to read
+
+    sw           x6, 0x04(x5)       # Write destination address (0x20030000) to controller DMA register
+    sw           x7, 0x08(x5)       # Write starting sector to controller register
+    sw           x28, 0x0C(x5)      # Write sector count
+    li           x29, 1             # READ command
+    sw           x29, 0x00(x5)      # Trigger hardware controller command!
+
+wait_disk_dma:
+    lw           x29, 0x10(x5)      # Read status register from controller
+    andi         x29, x29, 1        # Check BUSY bit
+    bne          x29, x0, wait_disk_dma # Poll until hardware finishes DMA copy to RAM
+
+    fence.i                         # Flush instruction cache so CPU sees new code at 0x20030000!
+
+    # 7. Prepare Hypervisor Entry Point (0x20030000) in MEPC
+    lui          x5, 0x20030
     csrrw        x0, CSR_MEPC, x5
 
-    # 7. Seal M-Mode Bootloader Vault (0x20000000 - 0x20000FFF, 4KB) via PMP Entry 0 (R=0, W=0, X=0, L=1)
-    # NAPOT 4KB encoding: (0x20000000 >> 2) | 0x1FF = 0x080001FF
+    # 8. Seal M-Mode Vault (0x20000000 - 0x20000FFF) completely (R=0, W=0, X=0, L=1 -> 0x98)
     li           x5, 0x080001FF
     csrrw        x0, 0x3B0, x5        # CSR_PMPADDR0
-
-    # Entry 1 covers remaining physical space; Entry 0 takes strict priority and blocks 0x20000000!
     addi         x5, x0, -1
     csrrw        x0, 0x3B1, x5        # CSR_PMPADDR1
-
-    # Byte 0 (Entry 0) = 0x9C (NAPOT + Lock + Execute-Only [X=1, R=0, W=0])
-    # Byte 1 (Entry 1) = 0x9F (NAPOT + Lock + R/W/X)
-    li           x5, 0x9F9C
+    li           x5, 0x9F98           # Entry 0: Locked No-Access (0x98), Entry 1: Locked RWX (0x9F)
     csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
 
-    # 8. Drop immediately to HS-mode at 0x20001000 (M-mode vault is now permanently locked!)
+    # 9. Drop to HS-mode at 0x20030000 (M-mode vault is now permanently locked!)
     mret
-
+   
 halt_hart:
     wfi
     beq          x0, x0, halt_hart
