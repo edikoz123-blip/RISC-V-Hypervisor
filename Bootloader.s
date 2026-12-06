@@ -57,9 +57,11 @@ _start:
     addi         x5, x0, -1
     csrrw        x0, 0x3B1, x5        # CSR_PMPADDR1
 
-    # Byte 0 (Entry 0) = 0x98 (NAPOT + Lock, NO R/W/X) | Byte 1 (Entry 1) = 0x9F (NAPOT + Lock + R/W/X)
-    li           x5, 0x9F98
+    # Byte 0 (Entry 0) = 0x9C (NAPOT + Lock + Execute-Only [X=1, R=0, W=0])
+    # Byte 1 (Entry 1) = 0x9F (NAPOT + Lock + R/W/X)
+    li           x5, 0x9F9C
     csrrw        x0, 0x3A0, x5        # CSR_PMPCFG0
+
 
     # 8. Drop immediately to HS-mode at 0x20001000 (M-mode vault is now permanently locked!)
     mret
