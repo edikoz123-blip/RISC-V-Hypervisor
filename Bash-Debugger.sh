@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # RISC-V 64-bit Type-1 Hypervisor — Complete XIP PFlash & Bash Debugger
-# Boots from PFlash (0x20000000) with Sv39x4 4KB Stage-2 Isolation & Zero-RAM Handler
+# Boots from PFlash (0x20000000) -> Jumps to Hypervisor at 0x20030000
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,24 +49,24 @@ echo "[+] Bootloader raw machine code size: $(wc -c < boot.bin | tr -d ' ') byte
 dd if=/dev/zero of="$FINAL_IMG" bs=1M count=32 status=none
 dd if=boot.bin of="$FINAL_IMG" bs=512 conv=notrunc status=none
 
-# 4. Assemble hypervisor.s -> Burn at offset 0x1000 (Sector 8 -> 0x20001000)
+# 4. Assemble hypervisor.s -> Burn at offset 0x30000 (Sector 384 -> 0x20030000)
 if [ -s "$HYP_SRC" ]; then
-    echo "[*] Assembling $HYP_SRC at XIP offset 0x1000 (0x20001000)..."
+    echo "[*] Assembling $HYP_SRC at XIP offset 0x30000 (0x20030000)..."
     clang --target=riscv64 $ARCH -c "$HYP_SRC" -o hyp.o || { read -p "Press Enter..."; exit 1; }
     llvm-objcopy -O binary hyp.o hyp.bin || { read -p "Press Enter..."; exit 1; }
     echo "[+] Hypervisor raw machine code size: $(wc -c < hyp.bin | tr -d ' ') bytes"
-    dd if=hyp.bin of="$FINAL_IMG" bs=512 seek=8 conv=notrunc status=none
+    dd if=hyp.bin of="$FINAL_IMG" bs=512 seek=384 conv=notrunc status=none
 else
     echo "[!] WARNING: $HYP_SRC is empty (0 bytes)!"
 fi
 
-# 5. Assemble guest.s if present -> Burn at offset 0x2000 (Sector 16 -> 0x20002000)
+# 5. Assemble guest.s if present -> Burn at offset 0x40000 (Sector 512 -> 0x20040000)
 if [ -s "$GUEST_SRC" ]; then
-    echo "[*] Assembling $GUEST_SRC at XIP offset 0x2000 (0x20002000)..."
+    echo "[*] Assembling $GUEST_SRC at XIP offset 0x40000 (0x20040000)..."
     clang --target=riscv64 $ARCH -c "$GUEST_SRC" -o guest.o || { read -p "Press Enter..."; exit 1; }
     llvm-objcopy -O binary guest.o guest.bin || { read -p "Press Enter..."; exit 1; }
     echo "[+] Guest raw machine code size: $(wc -c < guest.bin | tr -d ' ') bytes"
-    dd if=guest.bin of="$FINAL_IMG" bs=512 seek=16 conv=notrunc status=none
+    dd if=guest.bin of="$FINAL_IMG" bs=512 seek=512 conv=notrunc status=none
 else
     echo "[*] Note: $GUEST_SRC not found or empty - skipping Guest payload."
 fi
