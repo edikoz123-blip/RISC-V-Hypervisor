@@ -105,18 +105,21 @@ if [ $CONNECTED -eq 0 ]; then
     exit 1
 fi
 
-# 8. Let CPU & IOMMU finish full initialization, then read ALL registers + CSRs (-a)
+# 8. Let CPU & IOMMU finish full initialization, then read ALL registers + memory map
 sleep 1.2
+printf "info mtree\r\n" >&3
+sleep 0.3
 printf "info registers -a\r\n" >&3
 sleep 0.5
 while IFS= read -r -t 0.3 line <&3; do
     echo "$line" >> "$REG_LOG"
 done
 
-# 9. Display clean Key Registers & CSRs in Bash
+# 9. Display clean Key Registers, CSRs & IOMMU MMIO Address in Bash
 echo "=================================================================="
 echo "[+] LIVE CPU, STAGE-2 ISOLATION & HYPERVISOR REGISTERS:"
 echo "=================================================================="
+grep -i "iommu" "$REG_LOG"
 grep -E "pc |priv |x5/|x6/|x7/|x10/|x11/|x12/|x13/|x20/|x21/|mstatus |mepc |hstatus |hgatp |stvec |scause |sepc " "$REG_LOG"
 echo "=================================================================="
 echo "[*] QEMU is running LIVE from XIP Flash (0x20000000)!"
