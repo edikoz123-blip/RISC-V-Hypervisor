@@ -3,10 +3,17 @@
 .section .text
 .globl hypervisor_entry
 
+# Memory map:
+# ================================================================================
 # Bootloader runs at 0x20000000 (Locked Execute-Only via PMP)
 # Hypervisor runs at 0x20030000 
 # Stage-2 Page Tables sit at 0x80004000 - 0x80009FFF
 # Isolated Guest RAM runs at 0x80200000 - 0x803FFFFF (512 x 4KB Pages)
+# 0x8000A000 - 0x8000AFFF : DDT (Device Directory Table, 4KB, Zeroed = Drop All)
+# 0x8000B000 - 0x8000BFFF : CQ  (Command Queue, 4KB, 256 x 16B entries)
+# 0x8000C000 - 0x8000CFFF : FQ  (Fault Queue, 4KB, 128 x 32B entries)
+# ================================================================================
+
 
 hypervisor_entry:
     # 1. Disable Supervisor interrupts & block Guest hardware timing counters
@@ -95,6 +102,7 @@ map_wx_data_loop:
     fence        rw, rw
     fence.i
     hfence.gvma  x0, x0
+
     sret
 
 
