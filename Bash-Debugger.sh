@@ -76,7 +76,7 @@ rm -f boot.o hyp.o guest.o boot.bin hyp.bin guest.bin "$REG_LOG" "$ERR_LOG"
 # 6. Launch QEMU booting directly from XIP Flash (0x20000000)
 echo "[*] Launching QEMU Window (XIP PFlash Execution)..."
 qemu-system-riscv64 \
-    -machine virt \
+    -machine virt,iommu-sys=on \
     -cpu rv64,h=true \
     -bios none \
     -display sdl \
@@ -86,9 +86,10 @@ qemu-system-riscv64 \
     -device loader,addr=0x20000000,cpu-num=0 > "$ERR_LOG" 2>&1 &
 QEMU_PID=$!
 
-# 7. Wait up to 3 seconds for TCP Monitor port 4444
+# 7. Wait for QEMU Monitor port 4444 (Give IOMMU device time to initialize)
+sleep 0.5
 CONNECTED=0
-for i in {1..30}; do
+for i in {1..40}; do
     if exec 3<>/dev/tcp/127.0.0.1/4444 2>/dev/null; then
         CONNECTED=1
         break
@@ -104,11 +105,11 @@ if [ $CONNECTED -eq 0 ]; then
     exit 1
 fi
 
-# 8. Let CPU execute live (no freeze), then read ALL registers + CSRs (-a)
-sleep 0.3
+# 8. Let CPU & IOMMU finish full initialization, then read ALL registers + CSRs (-a)
+sleep 1.2
 printf "info registers -a\r\n" >&3
-sleep 0.4
-while IFS= read -r -t 0.2 line <&3; do
+sleep 0.5
+while IFS= read -r -t 0.3 line <&3; do
     echo "$line" >> "$REG_LOG"
 done
 
