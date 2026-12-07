@@ -3,6 +3,8 @@
 # ==============================================================================
 
 # Machine Information Registers
+
+
 .equ CSR_MVENDORID,     0xF11   # Vendor ID (MRO)
 .equ CSR_MARCHID,       0xF12   # Architecture ID (MRO)
 .equ CSR_MIMPID,        0xF13   # Implementation ID (MRO)
@@ -307,5 +309,85 @@
 .equ CSR_DPC,           0x7B1   # Debug program counter (DRW)
 .equ CSR_DSCRATCH0,     0x7B2   # Debug scratch register 0 (DRW)
 .equ CSR_DSCRATCH1,     0x7B3   # Debug scratch register 1 (DRW)
+
+# ==============================================================================
+# RISC-V IOMMU v1.0.1 Official MMIO Register & Bitfield Definitions
+# ==============================================================================
+
+# 1. Default QEMU virt Platform MMIO Base Address
+# (Verify via QEMU monitor 'info mtree' when running -machine virt,iommu-sys=on)
+.equ IOMMU_BASE,             0x03010000
+
+# 2. MMIO Register Offsets (from IOMMU_BASE)
+.equ IOMMU_CAP,              0x000       # Capabilities (64-bit RO)
+.equ IOMMU_FCTL,             0x008       # Features Control (32-bit RW)
+.equ IOMMU_DDTP,             0x010       # Device Directory Table Pointer (64-bit RW)
+.equ IOMMU_CQB,              0x018       # Command Queue Base (64-bit RW)
+.equ IOMMU_CQH,              0x020       # Command Queue Head (32-bit RO)
+.equ IOMMU_CQT,              0x024       # Command Queue Tail (32-bit RW)
+.equ IOMMU_FQB,              0x028       # Fault Queue Base (64-bit RW)
+.equ IOMMU_FQH,              0x030       # Fault Queue Head (32-bit RW)
+.equ IOMMU_FQT,              0x034       # Fault Queue Tail (32-bit RO)
+.equ IOMMU_PQB,              0x038       # Page-Request Queue Base (64-bit RW)
+.equ IOMMU_PQH,              0x040       # Page-Request Queue Head (32-bit RW)
+.equ IOMMU_PQT,              0x044       # Page-Request Queue Tail (32-bit RO)
+.equ IOMMU_CQCSR,            0x048       # Command Queue Control & Status (32-bit RW)
+.equ IOMMU_FQCSR,            0x04C       # Fault Queue Control & Status (32-bit RW)
+.equ IOMMU_PQCSR,            0x050       # Page-Request Queue Control & Status (32-bit RW)
+.equ IOMMU_IPSR,             0x054       # Interrupt Pending Status Register (32-bit RW1C)
+.equ IOMMU_IOCNTINH,         0x058       # I/O Performance Counter Inhibit (32-bit RW)
+.equ IOMMU_IOHPMCYCLES,      0x05C       # I/O Performance Counter Cycles (64-bit RW)
+.equ IOMMU_TR_REQ_IOVA,      0x258       # Translation Request IOVA (64-bit RW)
+.equ IOMMU_TR_REQ_CTL,       0x260       # Translation Request Control (64-bit RW)
+.equ IOMMU_TR_RESPONSE,      0x268       # Translation Response (64-bit RO)
+
+# 3. DDTP (Device Directory Table Pointer - 0x010) Modes & Flags
+.equ DDTP_MODE_OFF,          0x0         # Block ALL inbound DMA transactions (Zero-Trust)
+.equ DDTP_MODE_BARE,         0x1         # Pass-through DMA without translation (Unsafe)
+.equ DDTP_MODE_1LVL,         0x2         # 1-Level Device Directory Table (4KB root)
+.equ DDTP_MODE_2LVL,         0x3         # 2-Level Device Directory Table
+.equ DDTP_MODE_3LVL,         0x4         # 3-Level Device Directory Table
+.equ DDTP_BUSY_BIT,          0x10        # Bit 4: Hardware busy updating DDTP (1 = Busy)
+.equ DDTP_PPN_SHIFT,         10          # PPN starts at bit 10 in DDTP
+
+# 4. Queue Control & Status Bits (CQCSR 0x048 / FQCSR 0x04C)
+.equ QCSR_EN,                0x00000001  # Bit 0: Queue Enable (1 = Enable)
+.equ QCSR_IE,                0x00000002  # Bit 1: Interrupt Enable (0 = Polling / Silent)
+.equ QCSR_MF,                0x00000100  # Bit 8: Memory Fault (RW1C)
+.equ QCSR_CMD_TO,            0x00000200  # Bit 9: Command Timeout (CQCSR only, RW1C)
+.equ QCSR_CMD_ILL,           0x00000400  # Bit 10: Illegal Command (CQCSR only, RW1C)
+.equ QCSR_FQF,               0x00000200  # Bit 9: Fault Queue Full (FQCSR only, RW1C)
+.equ QCSR_BUSY,              0x00010000  # Bit 16: Queue Hardware Busy (RO)
+.equ QCSR_ON,                0x00020000  # Bit 17: Queue Active / On (RO)
+
+# 5. Queue Base Register (CQB / FQB) Log2 Size Encoding (Bits 4:0 = LOG2SZ - 1)
+# For 4KB page:
+#   CQ entry = 16 bytes -> 256 entries -> LOG2SZ = 8 -> field = 7
+#   FQ entry = 32 bytes -> 128 entries -> LOG2SZ = 7 -> field = 6
+.equ CQB_LOG2SZ_4KB,         7           # 256 entries * 16B = 4096B (4KB)
+.equ FQB_LOG2SZ_4KB,         6           # 128 entries * 32B = 4096B (4KB)
+.equ QBASE_PPN_SHIFT,        10          # PPN starts at bit 10 in CQB / FQB
+
+# 6. Device Context (DC) Translation Control (TC - Offset 0x00 in DC)
+.equ DC_TC_V,                0x00000001  # Bit 0: Valid Device Context
+.equ DC_TC_EN_ATS,           0x00000002  # Bit 1: Enable PCIe ATS
+.equ DC_TC_EN_PRI,           0x00000004  # Bit 2: Enable Page Request Interface
+.equ DC_TC_T2GPA,            0x00000008  # Bit 3: Translate to Guest Physical Address
+.equ DC_TC_DTF,              0x00000010  # Bit 4: Disable Translation Fault reporting
+.equ DC_TC_PDTV,             0x00000020  # Bit 5: Process Directory Table Valid
+.equ DC_TC_PRPR,             0x00000040  # Bit 6: PRI Pass-Through
+.equ DC_TC_GADE,             0x00000080  # Bit 7: Guest-level A/D bit update enable
+.equ DC_TC_SADE,             0x00000100  # Bit 8: Second-stage A/D bit update enable
+.equ DC_TC_DPE,              0x00000200  # Bit 9: Default Process ID Enable
+.equ DC_TC_SBE,              0x00000400  # Bit 10: Second-stage Big-Endian
+.equ DC_TC_SXL,              0x00000800  # Bit 11: Second-stage XLEN (0 = 64-bit)
+
+# 7. IOMMU Command Opcodes (Placed in Bits 6:0 of Command DW0)
+.equ IOMMU_CMD_IOTINVAL,     0x01        # Invalidate I/O TLB (func3 in bits 9:7)
+.equ IOMMU_CMD_IODIR,        0x02        # Invalidate Device/Process Directory Cache
+.equ IOMMU_CMD_IOFENCE,      0x03        # I/O Fence (Synchronize queue execution)
+.equ IOMMU_CMD_ATS,          0x04        # PCIe ATS Invalidation
+
+
 
 # ** We don't need RISC-V tables 6, 7, 8 we building an hypervisor and most of them are advance physics! 
